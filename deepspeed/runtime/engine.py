@@ -117,6 +117,7 @@ from deepspeed.profiling.flops_profiler.profiler import FlopsProfiler
 from deepspeed.utils.logging import print_json_dist, print_configuration
 
 from deepspeed.accelerator import get_accelerator
+from deepspeed.runtime.dryrun_utils import enable_dryrun, disable_dryrun, is_dryrun_enabled, dryrun_context
 
 from deepspeed.runtime.config import DtypeEnum
 
@@ -326,6 +327,11 @@ class DeepSpeedEngine(Module):
             self.training_dataloader = self.deepspeed_io(training_data)
         else:
             self.training_dataloader = None
+
+        # Enable dryrun mode if configured
+        if self.dryrun_enabled():
+            enable_dryrun()
+            log_dist("DeepSpeed Dryrun Mode: Enabled - kernels will be intercepted, memory allocation will occur", ranks=[0])
 
         # Configure optimizer and scheduler
         has_optimizer = False
@@ -1008,6 +1014,9 @@ class DeepSpeedEngine(Module):
 
     def graph_harvesting(self):
         return self._config.graph_harvesting
+
+    def dryrun_enabled(self):
+        return self._config.dryrun_enabled
 
     def fp16_enabled(self):
         return self._config.float16_config.enabled
@@ -2207,8 +2216,14 @@ class DeepSpeedEngine(Module):
             # We can't have this in forward prologue as the compiler compiles hooks including the forward prologue.
             self.launch_compile_passes(self.global_steps)
 
-        with autocast_if_enabled(self):
-            loss = self.module(*inputs, **kwargs)
+        # In dryrun mode, wrap forward pass to intercept kernels
+        if self.dryrun_enabled():
+            with dryrun_context(enabled=True):
+                with autocast_if_enabled(self):
+                    loss = self.module(*inputs, **kwargs)
+        else:
+            with autocast_if_enabled(self):
+                loss = self.module(*inputs, **kwargs)
 
         # Register output backward hooks
         # preprocess_once_fn is called for preprocessing
@@ -2462,14 +2477,26 @@ class DeepSpeedEngine(Module):
         elif self.torch_autocast_z0_gradscaler:
             loss = self.torch_autocast_z0_gradscaler.scale(loss)
 
-        if self.zero_optimization() or not self.amp_enabled():
-            loss.backward(**backward_kwargs)
-        elif self.amp_enabled():
-            # AMP requires delaying unscale when inside gradient accumulation boundaries
-            # https://nvidia.github.io/apex/advanced.html#gradient-accumulation-across-iterations
-            delay_unscale = not self.is_gradient_accumulation_boundary()
-            with amp.scale_loss(loss, self.optimizer, delay_unscale=delay_unscale) as scaled_loss:
-                scaled_loss.backward(**backward_kwargs)
+        # In dryrun mode, wrap backward pass to intercept kernels
+        if self.dryrun_enabled():
+            with dryrun_context(enabled=True):
+                if self.zero_optimization() or not self.amp_enabled():
+                    loss.backward(**backward_kwargs)
+                elif self.amp_enabled():
+                    # AMP requires delaying unscale when inside gradient accumulation boundaries
+                    # https://nvidia.github.io/apex/advanced.html#gradient-accumulation-across-iterations
+                    delay_unscale = not self.is_gradient_accumulation_boundary()
+                    with amp.scale_loss(loss, self.optimizer, delay_unscale=delay_unscale) as scaled_loss:
+                        scaled_loss.backward(**backward_kwargs)
+        else:
+            if self.zero_optimization() or not self.amp_enabled():
+                loss.backward(**backward_kwargs)
+            elif self.amp_enabled():
+                # AMP requires delaying unscale when inside gradient accumulation boundaries
+                # https://nvidia.github.io/apex/advanced.html#gradient-accumulation-across-iterations
+                delay_unscale = not self.is_gradient_accumulation_boundary()
+                with amp.scale_loss(loss, self.optimizer, delay_unscale=delay_unscale) as scaled_loss:
+                    scaled_loss.backward(**backward_kwargs)
 
         # backward_epilogue is not called in a hook when self._support_torch_style_backward is False
         self._backward_epilogue()

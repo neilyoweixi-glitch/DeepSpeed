@@ -195,6 +195,15 @@ FP16_MASTER_WEIGHTS_AND_GRADS = "fp16_master_weights_and_grads"
 FP16_MASTER_WEIGHTS_AND_GRADS_DEFAULT = False
 
 #########################################
+# Dryrun mode support
+#########################################
+# Dryrun mode validates training scripts without executing kernels
+# Memory allocation still occurs for validation purposes
+DRYRUN = "dryrun"
+DRYRUN_ENABLED = "enabled"
+DRYRUN_ENABLED_DEFAULT = False
+
+#########################################
 # Apex AMP support
 #########################################
 # Use Apex AMP for mixed precision support, all parameters (other than 'enabled') will be passed to

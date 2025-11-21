@@ -140,6 +140,13 @@ def get_pld_params(param_dict):
         return False
 
 
+def get_dryrun_enabled(param_dict):
+    if DRYRUN in param_dict.keys():
+        return get_scalar_param(param_dict[DRYRUN], DRYRUN_ENABLED, DRYRUN_ENABLED_DEFAULT)
+    else:
+        return DRYRUN_ENABLED_DEFAULT
+
+
 def get_amp_enabled(param_dict):
     if AMP in param_dict.keys():
         return get_scalar_param(param_dict[AMP], AMP_ENABLED, AMP_ENABLED_DEFAULT)
@@ -784,6 +791,7 @@ class DeepSpeedConfig(object):
         assert not (self.float16_config.enabled
                     and self.bfloat16_config.enabled), 'bfloat16 and fp16 modes cannot be simultaneously enabled'
 
+        self.dryrun_enabled = get_dryrun_enabled(param_dict)
         self.amp_enabled = get_amp_enabled(param_dict)
         self.amp_params = get_amp_params(param_dict)
 
